@@ -122,14 +122,14 @@ function initcond_model_setup(T, Ndays, Nensembles, data, sigma_data, sigma_init
     ekf_operators = enkfvars{T}(Sekf.grid,Nensembles,Int.(data_spots),Int(length(data_spots)))
 
     # building the localization operators as sparse arrays
-    Xu = repeat(S_pred.grid.x_u, inner=length(S_pred.grid.y_u))
-    Yu = repeat(S_pred.grid.y_u, outer=length(S_pred.grid.x_u))
+    Xu = vec(S_pred.grid.x_u' .* ones(length(S_pred.grid.y_u)))
+    Yu = vec(ones(length(S_pred.grid.x_u))' .* S_pred.grid.y_u)
 
-    Xv = repeat(S_pred.grid.x_v, inner=length(S_pred.grid.y_v))
-    Yv = repeat(S_pred.grid.y_v, outer=length(S_pred.grid.x_v))
+    Xv = vec(S_pred.grid.x_v' .* ones(length(S_pred.grid.y_v)))
+    Yv = vec(ones(length(S_pred.grid.x_v))' .* S_pred.grid.y_v)
 
-    XT = repeat(S_pred.grid.x_T, inner=length(S_pred.grid.y_T))
-    YT = repeat(S_pred.grid.y_T, outer=length(S_pred.grid.x_T))
+    XT = vec(S_pred.grid.x_T' .* ones(length(S_pred.grid.y_T)))
+    YT = vec(ones(length(S_pred.grid.x_T))' .* S_pred.grid.y_T)
 
     X = [vec(Xu);vec(Xv);vec(XT)]
     Y = [vec(Yu);vec(Yv);vec(YT)]
@@ -137,20 +137,31 @@ function initcond_model_setup(T, Ndays, Nensembles, data, sigma_data, sigma_init
     Xdata = X[Int.(data_spots)]
     Ydata = Y[Int.(data_spots)]
 
-    # rho = 0
-    # L = 70  # km
-    # L2 = 2*L^2
-    # for j = 1:(S_pred.grid.nu + S_pred.grid.nv + S_pred.grid.nT)
-    #     for k = 1:Int(length(data_spots))
+    rho = 0
+    L = 100*1e3  # meters
+    L2 = 2*L^2
+    for j = 1:(S_pred.grid.nu + S_pred.grid.nv + S_pred.grid.nT)
+        for k = 1:Int(length(data_spots))
 
-    #         rho = exp( -( (X[i] - Xdata[k])^2 + (Y[i] - Ydata[k])^2 )/(2*L^2) )
+            rho = exp( -( (X[j] - Xdata[k])^2 + (Y[j] - Ydata[k])^2 )/(L2) )
 
-    #         if rho > 1e-5
-    #             ekf_operators.rho_stateobs[j,k] = rho
-    #         end
+            if rho > 1e-3
+                ekf_operators.rho_stateobs[j,k] = rho
+            end
 
-    #     end
-    # end
+        end
+    end
+    for j = 1:Int(length(data_spots))
+        for k = 1:Int(length(data_spots))
+
+            rho = exp( -( (Xdata[j] - Xdata[k])^2 + (Ydata[j] - Ydata[k])^2 )/(L2) )
+
+            if rho > 1e-3
+                ekf_operators.rho_obs[j,k] = rho
+            end
+
+        end
+    end
 
     ekf_model = exp_initcond_ekfmodel{T}(
         Sekf,
@@ -687,6 +698,8 @@ end
 function run_initcond(Ndays, Nensembles, sigma_data, sigma_initcond; experiment=1)
 
     P = ShallowWaters.Parameter(T = Float64;
+        output=false,
+        output_dt=1,
         L_ratio=1,
         g=9.81,
         H=500,
@@ -702,8 +715,8 @@ function run_initcond(Ndays, Nensembles, sigma_data, sigma_initcond; experiment=
         initial_cond="ncfile",
         initpath="./data_files/128_90days_postspinup_dailysaves",
         init_starti=1
-    )
-    S = ShallowWaters.model_setup(P)
+    );
+    S = ShallowWaters.model_setup(P);
 
     if experiment === 1
         # (1)
@@ -711,25 +724,36 @@ function run_initcond(Ndays, Nensembles, sigma_data, sigma_initcond; experiment=
         # daily data
         data_steps = 224:224:S.grid.nt
 
+        ud = ncread("./data_files/128_90days_postspinup_dailysaves/u.nc", "u");
+        vd = ncread("./data_files/128_90days_postspinup_dailysaves/v.nc", "v");
+        etad = ncread("./data_files/128_90days_postspinup_dailysaves/eta.nc", "eta");
+
+        M = length(data_steps)
+        data = zeros(128*127*2 + 128^2, M)
+        for k = 1:M
+            perturbed_udata = ud[:,:,k+1] .+ sigma_data .* randn(size(ud[:,:,1]))
+            perturbed_vdata = vd[:,:,k+1] .+ sigma_data .* randn(size(vd[:,:,1]))
+            perturbed_etadata = etad[:,:,k+1] .+ sigma_data .* randn(size(etad[:,:,1]))
+            data[:,k] .= [vec(perturbed_udata); vec(perturbed_vdata); vec(perturbed_etadata)]
+        end
+
         # xu = 30:15:100
         # yu = 30:15:100
 
-        xu = 20:5:110
-        yu = 20:5:110
+        xcells = 20:5:110
+        ycells = 20:5:110
 
         # xu = 5:1:125
         # yu = 5:1:125
 
-        Xu = xu' .* ones(length(yu))
-        Yu = ones(length(xu))' .* yu
+        Xcells = xcells' .* ones(length(ycells))
+        Ycells = ones(length(xcells))' .* ycells
 
         # we want data for all of u, v, and η for this experiment
-        data_spotsu = vec((Xu.-1) .* S.grid.nux + Yu)
-        data_spotsv = vec((Xu.-1) .* S.grid.nvx + Yu) .+ S.grid.nu
-        data_spotseta = vec((Xu.-1) .* S.grid.nx + Yu) .+ S.grid.nu .+ S.grid.nv
+        data_spotsu = vec((Xcells.-1) .* S.grid.nuy + Ycells)
+        data_spotsv = vec((Xcells.-1) .* S.grid.nvy + Ycells) .+ S.grid.nu
+        data_spotseta = vec((Xcells.-1) .* S.grid.ny + Ycells) .+ S.grid.nu .+ S.grid.nv
         data_spots = [data_spotsu; data_spotsv; data_spotseta]
-
-        # data_spots = 1:1:(128*127*2 + 128^2)
 
         udata=true
         vdata=true
@@ -792,18 +816,18 @@ function run_initcond(Ndays, Nensembles, sigma_data, sigma_initcond; experiment=
         etadata=true
     end
 
-    ud = ncread("./data_files/128_90days_postspinup_hourlysaves/u.nc", "u");
-    vd = ncread("./data_files/128_90days_postspinup_hourlysaves/v.nc", "v");
-    etad = ncread("./data_files/128_90days_postspinup_hourlysaves/eta.nc", "eta");
+    # ud = ncread("./data_files/128_90days_postspinup_hourlysaves/u.nc", "u");
+    # vd = ncread("./data_files/128_90days_postspinup_hourlysaves/v.nc", "v");
+    # etad = ncread("./data_files/128_90days_postspinup_hourlysaves/eta.nc", "eta");
 
-    M = length(data_steps)
-    data = zeros(128*127*2 + 128^2, M)
-    for k = 1:M
-        perturbed_udata = ud[:,:,24*k+1] .+ sigma_data .* randn(size(ud[:,:,1]))
-        perturbed_vdata = vd[:,:,24*k+1] .+ sigma_data .* randn(size(vd[:,:,1]))
-        perturbed_etadata = etad[:,:,24*k+1] .+ sigma_data .* randn(size(etad[:,:,1]))
-        data[:,k] .= [vec(perturbed_udata); vec(perturbed_vdata); vec(perturbed_etadata)]
-    end
+    # M = length(data_steps)
+    # data = zeros(128*127*2 + 128^2, M)
+    # for k = 1:M
+    #     perturbed_udata = ud[:,:,25*k+1] .+ sigma_data .* randn(size(ud[:,:,1]))
+    #     perturbed_vdata = vd[:,:,25*k+1] .+ sigma_data .* randn(size(vd[:,:,1]))
+    #     perturbed_etadata = etad[:,:,25*k+1] .+ sigma_data .* randn(size(etad[:,:,1]))
+    #     data[:,k] .= [vec(perturbed_udata); vec(perturbed_vdata); vec(perturbed_etadata)]
+    # end
 
     # setup all models
     adj_model, ekf_model, param_guess, S_pred, states_pred, P_pred = initcond_model_setup(Float64,

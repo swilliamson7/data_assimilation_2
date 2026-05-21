@@ -412,6 +412,9 @@ function kalman_update(Progkf, j, S_all, model; udata=true,vdata=true,etadata=tr
     Y = model.enkfvars.Y
     D̃ = model.enkfvars.D̃
 
+    rho_obs = model.enkfvars.rho_obs
+    rho_stateobs = model.enkfvars.rho_stateobs
+
     for n = 1:N
 
         # Z[1:nu, n] .= reshape(Progkf[n].u, :)
@@ -451,13 +454,14 @@ function kalman_update(Progkf, j, S_all, model; udata=true,vdata=true,etadata=tr
 
     D̃ .= D - U
 
-    temp = Y'*Y + model.sigma_data^2 .* I(N)
-    # temp = Y*Y' + cov(E_cov[:] * sqrt(N-1), corrected=false) .* I(length(data_spots))
+    # temp = Y'*Y + model.sigma_data^2 .* I(N)
+    temp = rho_obs .* (Y*Y') + model.sigma_data^2 .* I(length(data_spots))
     # temp = Y*Y' + E_cov*E_cov'
     # tempinv = (temp' * temp)^(-1) * temp'
     # tempinv = (1 / model.sigma_data^2) .* (I(length(data_spots)) - Y * (I(N) + Y' * Y ./ model.sigma_data^2)^(-1) * Y' / model.sigma_data^2) 
 
-    Z += A*(inv(temp))*Y'*D̃ #./ (sqrt(N - 1))
+    # Z += A*(inv(temp))*Y'*D̃ #./ (sqrt(N - 1))
+    Z += Matrix(rho_stateobs .* (A*Y'))*(Matrix(temp)\D̃)
 
     if any(isnan, Z)
         error("Ensemble array contains NaN values")

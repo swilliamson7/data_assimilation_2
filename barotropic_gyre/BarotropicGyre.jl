@@ -6,6 +6,7 @@ using Parameters, UnPack, LaTeXStrings, NetCDF
 using JLD2, DSP, FFTW
 using ShallowWaters
 using NLPModels, MadNLP
+using SparseArrays
 
 Random.seed!(52)
 

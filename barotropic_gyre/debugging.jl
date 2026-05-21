@@ -1,12 +1,12 @@
 model_data = deepcopy(ekf_model);
 model_nodata = deepcopy(model_data);
-model_nodata.data_steps = 3000:3000:3000;
+model_nodata.data_steps = 7000:7000:7000;
 
 create_ensemble(model_data, model_data.N, param_guess)
 create_ensemble(model_nodata, model_nodata.N, param_guess)
 
-ekf_avgudata, ekf_avgvdata, ekf_avgetadata = integrate_ensemble(model_data, 10*224);
-ekf_avgunodata, ekf_avgvnodata, ekf_avgetanodata = integrate_ensemble(model_nodata, 10*224);
+ekf_avgudata, ekf_avgvdata, ekf_avgetadata = integrate_ensemble(model_data, Ndays*224);
+ekf_avgunodata, ekf_avgvnodata, ekf_avgetanodata = integrate_ensemble(model_nodata, Ndays*224);
 
 Progkf_nodata = []
 Progkf_data = []
@@ -39,8 +39,9 @@ end
 fig = Figure(size=(550, 200));
 
 n = 2
+day = 1
 ax = Axis(fig[1,1], title="True - no data ensemble member")
-hm = heatmap!(ax, ud[:,:,2] .- Progkf_nodata[n].u)
+hm = heatmap!(ax, ud[:,:,day + 1] .- Progkf_nodata[n].u)
 Colorbar(fig[1,2], hm)
 ax2 = Axis(fig[1,3], title="Data ensemble - no data ensemble")
 hm2 = heatmap!(ax2,Progkf_data[n].u .- Progkf_nodata[n].u)
@@ -50,7 +51,7 @@ fig = Figure(size=(550, 200));
 
 n = 2
 ax = Axis(fig[1,1], title="True - no data ensemble member")
-hm = heatmap!(ax, ud[:,:,2] .- ekf_avgunodata[end])
+hm = heatmap!(ax, ud[:,:,day+1] .- ekf_avgunodata[end])
 Colorbar(fig[1,2], hm)
 ax2 = Axis(fig[1,3], title="Data ensemble - no data ensemble")
 hm2 = heatmap!(ax2,ekf_avgudata[end] .- ekf_avgunodata[end])
@@ -59,18 +60,18 @@ Colorbar(fig[1,4], hm2)
 fig = Figure(size=(550, 200));
 
 ax = Axis(fig[1,1], title="True - avg. no data ensemble member")
-hm = heatmap!(ax, ud[:,:,2] .- sum(Progkf_nodata[j].u for j in 1:model_data.N) ./ 100)
+hm = heatmap!(ax, ud[:,:,day+1] .- sum(Progkf_nodata[j].u for j in 1:model_data.N) ./ Nensembles)
 Colorbar(fig[1,2], hm)
 ax2 = Axis(fig[1,3], title="Avg. Data ensemble - avg. no data ensemble")
-hm2 = heatmap!(ax2, sum(Progkf_nodata[j].u for j in 1:model_data.N) ./ 100
-    .- sum(Progkf_data[j].u for j in 1:model_data.N) ./ 100
+hm2 = heatmap!(ax2, sum(Progkf_data[j].u for j in 1:model_data.N) ./ Nensembles
+    .- sum(Progkf_nodata[j].u for j in 1:model_data.N) ./ Nensembles
 )
 Colorbar(fig[1,4], hm2)
 
 fig = Figure(size=(700, 200));
 
 ax0 = Axis(fig[1,1], title="True state")
-hm0 = heatmap!(ax0, ud[:,:,2])
+hm0 = heatmap!(ax0, ud[:,:,11])
 Colorbar(fig[1,2], hm0)
 ax = Axis(fig[1,3], title="Predicted state")
 hm = heatmap!(ax, states_pred[end].u)
@@ -79,28 +80,31 @@ ax2 = Axis(fig[1,5], title="Data ensemble average")
 hm2 = heatmap!(ax2, ekf_avgudata[end])#sum(Progkf_data[j].u for j in 1:model_data.N) ./ 100)
 Colorbar(fig[1,6], hm2)
 
-ud = ncread("./data_files/128_90days_postspinup_hourlysaves/u.nc", "u");
-vd = ncread("./data_files/128_90days_postspinup_hourlysaves/v.nc", "v");
-etad = ncread("./data_files/128_90days_postspinup_hourlysaves/eta.nc", "eta");
+ud2 = ncread("./data_files/128_90days_postspinup_hourlysaves/u.nc", "u");
+vd2 = ncread("./data_files/128_90days_postspinup_hourlysaves/v.nc", "v");
+etad2 = ncread("./data_files/128_90days_postspinup_hourlysaves/eta.nc", "eta");
 
-n = 24
-true_energy = zeros(n)
-pred_energy = zeros(n)
-ekf_energy = zeros(n)
+n1 = 25*Ndays + 1
+true_energy = zeros(n1);
+for t = 1:n1
 
-for t = 1:n
-
-    true_energy[t] = (sum(ud[:,:,t].^2) + sum(vd[:,:,t].^2)) / (128 * 127)
-    pred_energy[t] = (sum(states_pred[t+1].u.^2) + sum(states_pred[t+1].v.^2)) / (128 * 127)
-    ekf_energy[t] = (sum(ekf_avgudata[t].^2) + sum(ekf_avgvdata[t].^2)) / (128 * 127)
+    true_energy[t] = (sum(ud2[:,:,t].^2) + sum(vd2[:,:,t].^2)) / (128 * 127)
 
 end
 
-fig = Figure(size=(800, 700));
+n2 = length(ekf_avgudata);
+pred_energy = zeros(n2);
+ekf_energy = zeros(n2);
+for t = 1:n2
+    pred_energy[t] = (sum(states_pred[t+1].u.^2) + sum(states_pred[t+1].v.^2)) / (128 * 127)
+    ekf_energy[t] = (sum(ekf_avgudata[t].^2) + sum(ekf_avgvdata[t].^2)) / (128 * 127)
+end
+
+fig = Figure(size=(900, 400));
 ax = Axis(fig[1,1])
-lines!(ax, LinRange(0, 225*Ndays, 24), true_energy[1:24], label="Truth")
-lines!(ax,LinRange(0, 225*Ndays, n), pred_energy, label="Prediction",linestyle=:dash)
-lines!(ax,LinRange(0, 225*Ndays, n), ekf_energy, label="EKF")
+lines!(ax, LinRange(0, 225*Ndays, n1), true_energy, label="Truth")
+lines!(ax,LinRange(0, 225*Ndays, n2), pred_energy, label="Prediction",linestyle=:dash)
+lines!(ax,LinRange(0, 225*Ndays, n2), ekf_energy, label="EKF")
 vlines!(ax, data_steps, color=:gray75, linestyle=:dot);
 axislegend()
 
