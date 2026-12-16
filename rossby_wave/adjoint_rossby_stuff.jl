@@ -114,6 +114,7 @@ end
 
     # initial condition
     x0::Vector{Float64} = vcat(1 ./ (vec_n.^2 .+ vec_m.^2), 1.0)
+    data::Array{ComplexF64} = zeros(ComplexF64, length(x0), T+1)
 
     # model operators
     A::Matrix{ComplexF64} = zeros(length_n*length_m + 1, length_n*length_m + 1)
@@ -164,6 +165,7 @@ end
 
     # for adjoint computation, accumulates a loss function
     J::Float64 = 0.0
+    x0_fixed::Vector{Float64} = vcat(1 ./ (vec_n.^2 .+ vec_m.^2), 1.0) 
 
 end
 
@@ -172,7 +174,7 @@ Everything below is for the adjoint/optimization with MadNLP
 """
 
 # for integrating, will only really get used in the adjoint computation
-function integrate_adj(params::rossby_params, data::Matrix{ComplexF64})
+function integrate_adj(params::rossby_params)
  
     T = params.T
     A = params.A
@@ -181,25 +183,30 @@ function integrate_adj(params::rossby_params, data::Matrix{ComplexF64})
     Q_inv = params.Q_inv
     data_steps = params.data_steps
     q = params.q
+    data = params.data
+    params.J = 0
 
     params.states[:, 1] .= params.x0
-    state = copy(complex.(params.x0))
-
+    state = (complex.(params.x0))
     for j = 2:T+1
 
         state = A * state + vcat(params.q[1:end-1, j], 0)
-        params.states[:, j] .= state
+        params.states[:, j] .= copy(state)
+
+        params.J += real((q[:, j]' * Q_inv * q[:,j]))    # Forcing
 
         if j in data_steps
-            params.J += real((E * state - data[:, j])' * R_inv * (E * state - data[:, j])
-                + (q[:, j]' * Q_inv * q[:,j]))
+            params.J += 1e5 * real((E * state - data[:, j])' * R_inv * (E * state - data[:, j]))  # Model-data misfit
         end
 
         params.energy[j] = sum(abs.(params.states[1:end-1, j]).^2)
 
     end
 
-    return params.J
+    # Initial condition, I store the inverse of P0 in the struct
+    params.J += real((params.x0_fixed - params.x0)' * params.P[:,:,1] * (params.x0_fixed - params.x0))
+
+    return nothing
 
 end
 
@@ -208,11 +215,10 @@ mutable struct rossby_nlp{T, S} <: AbstractNLPModel{T, S}
     meta::NLPModelMeta{T, S}
     counters::Counters
     params::rossby_params
-    data::Matrix{ComplexF64}
 end
 
 # Builds the MadNLP structure
-function rossby_nlp(params::rossby_params, data::Matrix{ComplexF64}, x0_guess::Vector{Float64})
+function rossby_nlp(params::rossby_params, x0_guess::Vector{Float64})
  
     nvar = length(x0_guess)
     meta = NLPModelMeta(nvar;
@@ -221,7 +227,7 @@ function rossby_nlp(params::rossby_params, data::Matrix{ComplexF64}, x0_guess::V
         x0=x0_guess
     )
  
-    return rossby_nlp{Float64, Vector{Float64}}(meta, Counters(), params, data)
+    return rossby_nlp{Float64, Vector{Float64}}(meta, Counters(), params)
  
 end
 
@@ -240,8 +246,10 @@ function NLPModels.obj(nlp::rossby_nlp, param_guess)
 
     if size(nlp.params.x0) === size(param_guess)
         nlp.params.x0 .= param_guess
-    elseif size(vec(nlp.params.q)) === size(param_guess)
-        nlp.params.q .= reshape(param_guess, length_n*length_m+1, T+1)
+    elseif size(vec(nlp.params.q[1:end-1, :])) === size(param_guess)
+        nlp.params.x0 .= nlp.params.x0_fixed
+        nlp.params.q[1:end-1, :] .= reshape(param_guess, length_n*length_m, T+1)
+        nlp.params.q[end, :] .= 0.0
     elseif (length(nlp.params.x0)+length(vec(nlp.params.q))) === length(param_guess)
         nlp.params.x0 .= param_guess[1:length_n*length_m+1]
         nlp.params.q .= reshape(param_guess[(length_n*length_m+2):end], length_n*length_m+1, T+1)
@@ -249,7 +257,7 @@ function NLPModels.obj(nlp::rossby_nlp, param_guess)
         error("Something is wrong with how you're checking the parameter size")
     end
 
-    integrate_adj(nlp.params, nlp.data)
+    integrate_adj(nlp.params)
  
     return nlp.params.J
  
@@ -262,6 +270,10 @@ function NLPModels.grad!(nlp::rossby_nlp, param_guess, G)
     length_n = nlp.params.length_n
     length_m = nlp.params.length_m
 
+    if norm(nlp.params.data) === 0.
+        error("the data is getting zeroed out")
+    end
+
     # zeroing stuff out, I'm not entirely sure that this is necessary
     nlp.params.states .= zeros(ComplexF64, size(nlp.params.states))
     nlp.params.energy = zeros(ComplexF64, size(nlp.params.energy))
@@ -272,20 +284,21 @@ function NLPModels.grad!(nlp::rossby_nlp, param_guess, G)
         nlp.params.x0 .= param_guess
         dparams = Enzyme.make_zero(nlp.params)
         dparams.J = 1.0
-        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams), Const(nlp.data))
+        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams))
         G .= vec(dparams.x0)
-    elseif size(vec(nlp.params.q)) === size(param_guess)
-        nlp.params.q .= reshape(param_guess, length_n*length_m+1, T+1)
+    elseif size(vec(nlp.params.q[1:end-1, :])) === size(param_guess)
+        nlp.params.q[1:end-1, :] .= reshape(param_guess, length_n*length_m, T+1)
+        nlp.params.q[end, :] .= 0.0
         dparams = Enzyme.make_zero(nlp.params)
         dparams.J = 1.0
-        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams), Const(nlp.data))
-        G .= vec(dparams.q)
+        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams))
+        G .= vec(dparams.q[1:end-1, :])
     elseif (length(nlp.params.x0)+length(vec(nlp.params.q))) === length(param_guess)
         nlp.params.x0 .= param_guess[1:length_n*length_m+1]
         nlp.params.q .= reshape(param_guess[(length_n*length_m+2):end], length_n*length_m+1, T+1)
         dparams = Enzyme.make_zero(nlp.params)
         dparams.J = 1.0
-        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams), Const(nlp.data))
+        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams))
         G .= vcat(dparams.x0, vec(dparams.q))
     else
         error("Something went wrong in how you're computing the derivative")
@@ -293,4 +306,81 @@ function NLPModels.grad!(nlp::rossby_nlp, param_guess, G)
 
     return nothing
  
+end
+
+function finite_diffs()
+
+    T = 2000
+    Length = 1  # length of square basin, 1 b/c non-dimensionalized
+    dx = .01; dy = .01
+    x = collect(0:dx:Length); y = collect(0:dy:Length)
+    X, Y = meshgrid(x, y)
+
+    # timesteps where we'll incorporate data
+    data_steps = vcat(collect(400:50:900), collect(925:25:1300))
+
+    # the choice of n, m determines which of the modes we keep
+    n = 3:5
+    m = 4:9
+    length_n = length(n); length_m = length(m)
+    NM = length_n * length_m
+    Nn, Mm = meshgrid(collect(n), collect(m))
+
+    # random forcing
+    random_forcing = randn(NM+1, T+1)
+    true_q = 0.002 .* random_forcing
+    # q = 0.007 .* forcing
+    true_q[end, :] .= 0
+
+    params_true = rossby_params(T=T, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, q=true_q)
+    params_true.A[1:NM, 1:NM] .= exp(-params_true.b) .* 
+        Diagonal(exp.(-1im .* params_true.vec_sigma_nm .* params_true.dt))
+    params_true.A[end, end] = 1.0 + 0im
+
+    params_true.states[:, 1] = params_true.x0
+    params_true.energy[1] = sum(abs.(params_true.states[1:end-1, 1]).^2)
+    state = params_true.single_state
+    for j = 2:T+1
+        state = params_true.A * state + params_true.q[:, j]
+        params_true.states[:, j] .= state
+        params_true.energy[j] = sum(abs.(state[1:end-1]).^2)
+    end
+
+    # adding noise here to make the data a little fuzzy
+    data = params_true.E * params_true.states .+ params_true.noise[length(params_true.x_vals), 1:T+1]'
+
+    params_adj_fixed = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
+        A=params_true.A, q=0.5.*params_true.q, x0 = 1.5 .* params_true.x0, x0_fixed = 1.5 .* params_true.x0)
+    params_adj_fixed.data = data
+    params_adj_fixed.J = 0.0
+    integrate_adj(params_adj_fixed)
+
+    params_adj_enzyme = deepcopy(params_adj_fixed)
+    params_adj_enzyme.J = 0.0
+    params_adj_enzyme.data = data
+
+    params_adj_perturbed = deepcopy(params_adj_fixed)
+    params_adj_perturbed.J = 0.0
+    params_adj_perturbed.data = data
+
+    dparams = Enzyme.make_zero(params_adj_enzyme)
+    dparams.J = 1.0
+    autodiff(Enzyme.Reverse, integrate_adj, Duplicated(params_adj_enzyme, dparams))
+
+    steps = [1e-8, 1e-7, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1, 10, 100]
+    Js = zeros(size(steps))
+    for j = 1:length(steps)
+
+        params_adj = deepcopy(params_adj_perturbed)
+        params_adj.J = 0.0 
+        params_adj.x0 = params_adj.x0 .+ steps[j]
+
+        integrate_adj(params_adj)
+
+        Js[j] = (params_adj.J - params_adj_fixed.J) / steps[j]
+
+    end
+
+    return Js, dparams
+
 end

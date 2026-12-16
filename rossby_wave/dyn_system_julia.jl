@@ -36,7 +36,7 @@ end
 # creating a function that computes a specific sigma_nm value
 sigma_func(nn, mm) = -beta * L / (2 * pi * sqrt(nn^2 + mm^2))
 
-function run_rossby_wave_kf_rts_adj()
+function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcondforcing=false, forcinginitcond=false, simultaneous=false)
 
     T = 2000
     Length = 1  # length of square basin, 1 b/c non-dimensionalized
@@ -55,8 +55,8 @@ function run_rossby_wave_kf_rts_adj()
     Nn, Mm = meshgrid(collect(n), collect(m))
 
     # random forcing
-    forcing = randn(NM+1, T+1)
-    true_q = 0.002 .* forcing
+    random_forcing = randn(NM+1, T+1)
+    true_q = 0.002 .* random_forcing
     # q = 0.007 .* forcing
     true_q[end, :] .= 0
 
@@ -65,12 +65,12 @@ function run_rossby_wave_kf_rts_adj()
         Diagonal(exp.(-1im .* params_true.vec_sigma_nm .* params_true.dt))
     params_true.A[end, end] = 1.0 + 0im
 
-    params_pred = rossby_params(T=T, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
+    params_pred = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
         A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
-    params_kf = rossby_params(T=T, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
+    params_kf = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
         A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
     params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
-        A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
+        A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0, x0_fixed = 1.5 .* params_true.x0)
 
     # Running the true model
     params_true.states[:, 1] = params_true.x0
@@ -99,8 +99,14 @@ function run_rossby_wave_kf_rts_adj()
     params_kf.states[:, 1] = params_kf.x0
     params_kf.energy[1] = sum(abs.(params_kf.states[1:end-1, 1]).^2)
     params_kf.states_before_data[:, 1] .= params_kf.x0
+    params_kf.data = data
  
-    P0 = cov((params_true.x0 .- params_kf.x0) * (params_true.x0 .- params_kf.x0)')
+    P0 = Diagonal(ComplexF64.((0.5 .* params_kf.x0).^2))
+
+    # I'm adding a portion to my loss function about the initial condition using the above
+    # uncertainty
+    params_adj.P[:,:,1] = inv(P0)
+
     params_kf.P[:, :, 1] = P0
     params_kf.P_before_data[:, :, 1] = P0
 
@@ -114,13 +120,13 @@ function run_rossby_wave_kf_rts_adj()
         params_kf.states_before_data[:, j] .= state_kf
         params_kf.P_before_data[:, :, j] = temp_P
  
-        if j in data_steps
+        if j in params_kf.data_steps
  
             # calculate Kalman gain matrix
             params_kf.K = temp_P * params_kf.E' * inv(params_kf.E * temp_P * params_kf.E' + params_kf.R)
  
             # incorporate data
-            params_kf.states[:, j] = state_kf + params_kf.K * (data[:, j] - params_kf.E * state_kf)
+            params_kf.states[:, j] = state_kf + params_kf.K * (params_kf.data[:, j] - params_kf.E * state_kf)
             params_kf.P[:, :, j] = temp_P - params_kf.K * params_kf.E * temp_P
  
         else
@@ -171,68 +177,171 @@ function run_rossby_wave_kf_rts_adj()
  
     end
 
-    # running the adjoint but minimizing with respect to initial condition and forcing
-    # simultaneously
-    params_adj.states = zeros(ComplexF64, size(params_adj.states))
-    params_adj.states[:, 1] = params_kf.x0
-    param_guess = vcat(params_adj.x0, vec(params_adj.q))
-    nlpx0andq = rossby_nlp(params_adj, data, param_guess)
-    resultx0andq = madnlp(
-        nlpx0andq;
-        hessian_approximation=MadNLP.CompactLBFGS,
-        max_iter=100
-    )
+    params_adj.data = data
+    if params_adj.x0 != params_pred.x0
+        error("your initial condition is wrong")
+    end
+    if params_adj.q != params_pred.q
+        error("your initial forcing is wrong")
+    end
+    if norm(params_adj.x0_fixed) === 0.0
+        error("something zeroed out the fixed initial condition")
+    end
+    if params_adj.data != params_kf.data
+        error("something made the data incorrect")
+    end
 
-    # running the adjoint, combining initial condition and forcing didn't really work so
-    # I'm going to run three separate optimizations in sequence:
-    # 1. initial condition
-    # 2. forcing
-    # 3. initial condition
-    # the final result from 3 will then be used alongside the optimized forcing to integrate
-    # and hopefully get a better result
+    if initial_cond
+        params_adj.states[:, 1] = params_kf.x0
+        params_adj.data = data
+        param_guess = params_adj.x0
+        nlpx0 = rossby_nlp(params_adj, param_guess)
+        resultx0 = madnlp(
+            nlpx0;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=20
+        )
 
-    # params_adj.states = zeros(ComplexF64, size(params_adj.states))
-    # params_adj.states[:, 1] = params_kf.x0
-    # param_guess = params_adj.x0
-    # nlpx0 = rossby_nlp(params_adj, data, param_guess)
-    # resultx0 = madnlp(
-    #     nlpx0;
-    #     hessian_approximation=MadNLP.CompactLBFGS,
-    #     max_iter=10
-    # )
+        params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
+            A=params_true.A, q=params_kf.q, x0 = resultx0.solution, x0_fixed = 1.5 .* params_true.x0)
+        params_adj.data = data
+        params_adj.x0 .= resultx0.solution
 
-    # params_adj.states = zeros(ComplexF64, size(params_adj.states))
-    # params_adj.states[:, 1] = resultx0.solution
-    # params_adj.x0 = resultx0.solution
-    # param_guess = vec(params_adj.q)
-    # nlpq = rossby_nlp(params_adj, data, param_guess)
-    # resultq = madnlp(
-    #     nlpq;
-    #     hessian_approximation=MadNLP.CompactLBFGS,
-    #     max_iter=30
-    # )
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
 
-    # params_adj.states = zeros(ComplexF64, size(params_adj.states))
-    # params_adj.states[:, 1] = resultx0.solution
-    # params_adj.x0 = resultx0.solution
-    # params_adj.q .= reshape(resultq.solution, NM + 1, T+1)
-    # param_guess = resultx0.solution
-    # nlpx02 = rossby_nlp(params_adj, data, param_guess)
-    # resultx02 = madnlp(
-    #     nlpx02;
-    #     hessian_approximation=MadNLP.CompactLBFGS,
-    #     max_iter=30
-    # )
+        integrate_adj(params_adj)
 
-    params_adj.states = zeros(ComplexF64, size(params_adj.states))
-    params_adj.energy = zeros(ComplexF64, size(params_adj.energy))
+        result = resultx0
 
-    params_adj.x0 .= resultx0andq.solution[1:NM+1]
-    params_adj.q .= reshape(resultx0andq.solution[NM+2:end], NM+1, T+1)
+    elseif forcing
+        params_adj.data = data
+        param_guess = vec(params_adj.q[1:end-1, :])
+        nlpq = rossby_nlp(params_adj, param_guess)
+        resultq = madnlp(
+            nlpq;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=50
+        )
 
-    params_adj.states[:, 1] = params_adj.x0
-    params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
-    integrate_adj(params_adj, data)
+        if params_adj.x0 != params_adj.x0_fixed
+            error("the initial condition changed after the optimization")
+        end
+
+        params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
+            A=params_true.A, q=params_kf.q, x0=1.5 .* params_true.x0, x0_fixed = 1.5 .* params_true.x0)
+        params_adj.data = data
+        params_adj.q[1:end-1, :] .= reshape(resultq.solution, length_n*length_m, T+1)
+        params_adj.q[end, :] .= 0.0
+    
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
+
+        integrate_adj(params_adj)
+
+        result = resultq
+
+    elseif initcondforcing
+
+        params_adj.states = zeros(ComplexF64, size(params_adj.states))
+        params_adj.states[:, 1] = params_kf.x0
+        param_guess = params_adj.x0
+        nlpx0 = rossby_nlp(params_adj, param_guess)
+        resultx0 = madnlp(
+            nlpx0;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=20
+        )
+
+        params_adj.states = zeros(ComplexF64, size(params_adj.states))
+        params_adj.energy = zeros(ComplexF64, size(params_adj.energy))
+
+        params_adj.x0 .= resultx0.solution
+        params_adj.states[:, 1] = resultx0.solution
+        param_guess = vec(params_adj.q)
+
+        nlpq = rossby_nlp(params_adj, param_guess)
+        resultq = madnlp(
+            nlpq;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=50
+        )
+
+        params_adj.states = zeros(ComplexF64, size(params_adj.states))
+        params_adj.energy = zeros(ComplexF64, size(params_adj.energy))
+
+        params_adj.x0 .= resultx0.solution
+        params_adj.q .= reshape(resultq.solution, NM+1, T+1)
+
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
+
+        integrate_adj(params_adj)
+
+        result = [resultx0, resultq]
+
+    elseif forcinginitcond
+
+        param_guess = vec(params_adj.q)
+
+        nlpq = rossby_nlp(params_adj, param_guess)
+        resultq = madnlp(
+            nlpq;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=50
+        )
+
+        params_adj.x0 .= params_adj.x0_fixed
+        params_adj.q .= reshape(resultq.solution, NM+1, T+1)
+
+        params_adj.states[:, 1] = params_kf.x0
+        param_guess = params_adj.x0
+        nlpx0 = rossby_nlp(params_adj,param_guess)
+        resultx0 = madnlp(
+            nlpx0;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=20
+        )
+
+        params_adj.x0 .= resultx0.solution
+        params_adj.q .= reshape(resultq.solution, NM+1, T+1)
+
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
+
+        integrate_adj(params_adj)
+
+        result = [resultx0, resultq]
+
+    elseif simultaneous
+        # running the adjoint but minimizing with respect to initial condition and forcing
+        # simultaneously
+        params_adj.states[:, 1] = params_kf.x0
+        param_guess = vcat(params_adj.x0, vec(params_adj.q))
+        nlpx0andq = rossby_nlp(params_adj, param_guess)
+        resultx0andq = madnlp(
+            nlpx0andq;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=100
+        )
+        params_adj.x0 .= resultx0andq.solution[1:NM+1]
+        params_adj.q .= reshape(resultx0andq.solution[NM+2:end], NM+1, T+1)
+
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
+        integrate_adj(params_adj)
+
+        result = resultx0andq
+
+    else
+
+        println("No adjoint run was done")
+
+    end
+
+    if params_adj.data != params_kf.data
+        error("something made the data incorrect after the optimization")
+    end
 
     # # creating the psi values for all of the different tools (KF, pred, RTS).
     # for k = 1:T+1
@@ -271,7 +380,7 @@ function run_rossby_wave_kf_rts_adj()
 
     # end
 
-    return params_true, params_pred, params_kf, params_adj, resultx0andq#, resultx02, resultq
+    return params_true, params_pred, params_kf, params_adj, result
 
 end
 
