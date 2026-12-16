@@ -1,43 +1,44 @@
-function exp1_cost_eval(u_guess, params)
+function NLPModels.obj(nlp::mso_nlp, x0_u_guess)
 
-    T = params.T
-    params.x .= [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    params.states .= zeros(6, T+1)
-    params.J = 0.0
-    params.energy .= zeros(3, T+1)
+    T = nlp.params.T
 
-    params.u .= reshape(u_guess, 6, T+1)
+    x0 = reshape(x0_u_guess[1:6], 6, 1)
+    u = reshape(x0_u_guess[7:end], 6, T+1)
 
-    integrate(params)
+    nlp.params.x .= x0
+    nlp.params.states .= zeros(6, T+1)
+    nlp.params.J = 0.0
+    nlp.params.energy .= zeros(3, T+1)
 
-    return params.J
+    nlp.params.u .= u
+
+    integrate(nlp.params)
+
+    return nlp.params.J
 
 end
 
-function exp1_grad_eval(G, u_guess, params)
+function NLPModels.grad!(nlp::mso_nlp, x0_u_guess, G)
 
-    T = params.T
+    T = nlp.params.T
 
-    params.x .= [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    params.states .= zeros(6, T+1)
-    params.J = 0.0
-    params.energy .= zeros(3, T+1)
+    x0 = reshape(x0_u_guess[1:6], 6, 1)
+    u = reshape(x0_u_guess[7:end], 6, T+1)
 
-    params.u .= reshape(u_guess, 6, T+1)
-    dparams = Enzyme.make_zero(params)
+    nlp.params.x .= x0
+    nlp.params.states .= zeros(6, T+1)
+    nlp.params.J = 0.0
+    nlp.params.energy .= zeros(3, T+1)
+
+    nlp.params.u .= u
+
+    dparams = Enzyme.make_zero(nlp.params)
     dparams.J = 1.0
-    autodiff(Enzyme.Reverse, integrate, Duplicated(params, dparams))
+    autodiff(Enzyme.Reverse, integrate, Duplicated(nlp.params, dparams))
 
-    G .= vec(dparams.u)
+    G .= vec(cat(dparams.x, dparams.u, dims=2))
 
     return nothing
-
-end
-
-function exp1_FG(F, G, u_guess, params_adjoint)
-
-    G === nothing || exp1_grad_eval(G, u_guess, params_adjoint)
-    F === nothing || return exp1_cost_eval(u_guess, params_adjoint)
 
 end
 
@@ -48,10 +49,10 @@ function exp_1_fivedata()
     r = 0.5
     q_true(t) = 0.1 * cos(2 * pi * t / (2.5 / r))                       # known forcing function 
     q_kf(t) = 0.5 * q_true(t)                                           # forcing seen by KF (and adjoint)
-    data_steps = [1500 + k*1000 for k in 1:5]      # steps where data will be assimilated
+    data_steps = [5000, 7300]      # steps where data will be assimilated
 
     sigmaf = 0.1            # standard deviation of random forcing
-    sigmad = 0.05           # standard deviation of noise added to data
+    sigmad = 0.01           # standard deviation of noise added to data
 
     rand_forcing = sigmaf .* randn(T+1)
     u = zeros(6, T+1)
@@ -82,8 +83,8 @@ function exp_1_fivedata()
     # assuming data of all positions and velocities -> E is the identity operator 
     ops.E .= Diagonal(ones(6))
 
-    ops.Q[1,1] = cov(params_true.u[:], corrected=false)
-    ops.R .= cov(params_true.n[:], corrected=false) .* Diagonal(ones(6))
+    ops.Q[1,1] = cov(params_true.u[1,:], corrected=true)
+    ops.R .= cov(params_true.n[:], corrected=true) .* Diagonal(ones(6))
 
     # assuming random forcing on position of mass one 
     ops.Gamma[1, 1] = 1.0 
@@ -97,7 +98,7 @@ function exp_1_fivedata()
     params_kf = mso_params(T=T, 
         x = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         u = 0.0 .* u,
-        n = 0.001 .* randn(6, T+1), 
+        n = 0.01 .* randn(6, T+1), 
         q = q_kf,
         data_steps = data_steps,
         data = states_noisy,
@@ -137,52 +138,54 @@ function exp_1_fivedata()
         Kc = ops.Kc
     )
 
-    G = vec(params_adjoint.u)
+    x0_u_guess = cat(params_adjoint.x, params_adjoint.u, dims=2)
+    nlp = mso_nlp(params_adjoint, vec(x0_u_guess))
 
-    fg!_closure(F, G, u_guess) = exp1_FG(F, G, u_guess, params_adjoint)
-    obj_fg = Optim.only_fg!(fg!_closure)
-    result = Optim.optimize(obj_fg, vec(params_adjoint.u), Optim.LBFGS(), Optim.Options(show_trace=true,iterations=10))
+    result = madnlp(
+        nlp;
+        hessian_approximation=MadNLP.CompactLBFGS,
+        max_iter=15
+    )
 
     T = params_adjoint.T
 
-    params_adjoint.x .= [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     params_adjoint.states .= zeros(6, T+1)
     params_adjoint.J = 0.0
     params_adjoint.energy .= zeros(3, T+1)
 
-    params_adjoint.u .= reshape(result.minimizer, 6, T+1)
+    params_adjoint.x .= vec(result.solution[1:6])
+    params_adjoint.u .= reshape(result.solution[7:end], 6, T+1)
     integrate(params_adjoint)
-
-    # dparams_adjoint = grad_descent(100, params_adjoint, [1.,0.,0.,0.,0.,0.])
 
     ## plots for exp 1
 
     # plot of the position of mass one
-    fig = Figure();
-    ax = Axis(fig[1,1], ylabel="Position");
-    vlines!(ax, data_steps, color=:gray75, linestyle=:dot);
-    lines!(ax, params_true.states[1,:], label=L"x_1(t)");
-    lines!(ax, params_pred.states[1,:], label=L"\tilde{x}_1(t, -)");
-    lines!(ax, params_kf.states[1,:], label=L"\tilde{x}_1(t)", linestyle=:dash);
-    lines!(ax, params_adjoint.states[1,:], label=L"\tilde{x}_1(t, +)", linestyle=:dashdot);
-
+    fig = Figure(size=(1300, 660));
+    colors = Makie.wong_colors()
     # plot of the energy 
-    ax1 = Axis(fig[2,1], ylabel="Energy");
+    ax1 = Axis(fig[1,1], ylabel="Energy");
     vlines!(ax1, data_steps, color=:gray75, linestyle=:dot);
-    lines!(ax1, params_true.energy[3,:], label=L"\varepsilon(t)");
-    lines!(ax1, params_pred.energy[3,:], label = L"\tilde{\varepsilon}(t, -)");
-    lines!(ax1, params_kf.energy[3,:], label = L"\tilde{\varepsilon}(t)",linestyle=:dash);
-    lines!(ax1, params_adjoint.energy[3,:], label = L"\tilde{\varepsilon}(t, +)",linestyle=:dashdot);
+    lines!(ax1, params_true.energy[3,:], label=L"\varepsilon(t)", color=colors[1]);
+    lines!(ax1, params_pred.energy[3,:], label = L"\tilde{\varepsilon}(t, -)", linestyle=:dash, color=colors[2]);
+    lines!(ax1, params_kf.energy[3,:], label = L"\tilde{\varepsilon}(t)",linestyle=:dashdot,color=colors[3]);
+    lines!(ax1, params_adjoint.energy[3,:], label = L"\tilde{\varepsilon}^{\text{adj}}(t, +)",linestyle=:dashdotdot, color=colors[4]);
+    axislegend(ax1)
 
     # plot of differences in estimates vs. truth
-    ax2 = Axis(fig[3,1], ylabel="Energy", xlabel="Timestep");
+    ax2 = Axis(fig[2,1], ylabel="Energy", xlabel="Timestep");
     vlines!(ax2, data_steps, color=:gray75, linestyle=:dot);
-    lines!(ax2,abs.(params_true.energy[3,:] - params_kf.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}(t)|");
-    lines!(ax2, abs.(params_true.energy[3,:] - params_adjoint.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}(t, +)|",linestyle=:dash);
+    lines!(ax2,abs.(params_true.energy[3,:] - params_pred.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}(t, -)|",color=colors[2]);
+    lines!(ax2,abs.(params_true.energy[3,:] - params_kf.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}(t)|",linestyle=:dash,color=colors[3]);
+    lines!(ax2, abs.(params_true.energy[3,:] - params_adjoint.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}^{\text{adj}}(t, +)|",linestyle=:dashdot,color=colors[4]);
+    axislegend(ax2)
 
-    fig[1,2] = Legend(fig, ax)
-    fig[2,2] = Legend(fig, ax1)
-    fig[3,2] = Legend(fig, ax2)
+    ax3 = Axis(fig[3,1], ylabel="Displacement")
+    x = 1:length(params_kf.states[4,:]) 
+    vlines!(ax3, data_steps, color=:gray75, linestyle=:dot);
+    lines!(ax3, x, params_kf.states[4,:], label = L"\tilde{x}_4(t)", color=colors[3]);
+    band!(ax3, x, params_kf.states[4,:] .- sqrt.(uncertainty[4,4,:]), params_kf.states[4,:] .+ sqrt.(uncertainty[4,4,:]); color=(:salmon,0.5))
+    lines!(ax3, x, params_adjoint.states[4,:], label = L"\tilde{x}^{\text{adj}}_4(t, +)", linestyle=:dash,color=colors[4]);
+    axislegend(ax3)
 
     return params_true, params_pred, params_kf, params_adjoint, fig
 end

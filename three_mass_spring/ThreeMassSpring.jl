@@ -1,6 +1,7 @@
 using CairoMakie, Enzyme, LinearAlgebra, Statistics, Random
 using Parameters, UnPack, LaTeXStrings
-using Optim, DSP, FFTW
+using DSP, FFTW
+using NLPModels, MadNLP
 
 # Chosen random seed 649, will be used for all experiments 
 Random.seed!(649)

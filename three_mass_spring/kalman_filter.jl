@@ -10,7 +10,8 @@ function run_kalman_filter(
     @unpack data, data_steps = params 
 
     states[:, 1] .= x
-    uncertainty = [copy(P0)]
+    uncertainty = zeros(6,6,T+1)
+    uncertainty[:,:,1] .= P0
 
     kin, ptl, total = compute_energy(x, Kc)
     energy[:,1] = [kin;ptl;total]
@@ -35,7 +36,7 @@ function run_kalman_filter(
         energy[:,t] = [kin;ptl;total]
 
         states[:, t] .= x
-        push!(uncertainty, copy(P))
+        uncertainty[:,:,t] .= P
 
         temp += dt 
 

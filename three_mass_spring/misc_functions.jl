@@ -100,9 +100,9 @@ end
 
 function integrate(mso_struct::mso_params, ops::mso_operators)
 
-    @unpack A, B, Gamma, E, R, Kc, Q = ops
-    @unpack T, x, u, q, dt, states, data, energy =  mso_struct
-    @unpack data_steps = mso_struct
+    @unpack A, B, Gamma, E, R, R_inv, Kc, Q, Q_inv = mso_struct
+    @unpack T, x, u, dt, states, data, energy, q, uncertainty =  mso_struct
+    @unpack data_steps, J = mso_struct
 
     kin, ptl, total = compute_energy(states[:,1], Kc)
     energy[:,1] = [kin;ptl;total]
@@ -112,7 +112,7 @@ function integrate(mso_struct::mso_params, ops::mso_operators)
     Q_inv = diag
 
     ######################
-    ops.R_inv = ops.R^(-1)
+    # ops.R_inv = ops.R^(-1)
     # R_inv = ops.E
     ######################
 
@@ -140,22 +140,22 @@ function integrate(mso_struct::mso_params, ops::mso_operators)
 
 end
 
-function one_step_forward(
-    t,
-    xout,
-    xin, 
-    params,
-    ops,
-    u)
+# function one_step_forward(
+#     t,
+#     xout,
+#     xin, 
+#     params,
+#     ops,
+#     u)
 
-    xout[:] = ops.A * xin + ops.B * [params.q(t); 0.; 0.; 0.; 0.; 0.] + ops.Gamma * u
+#     xout[:] = ops.A * xin + ops.B * [params.q(t); 0.; 0.; 0.; 0.; 0.] + ops.Gamma * u
 
-    # if j in params.data_steps
-    #     Jout = Jin  + (xout - data[:, j])' * (xout - data[:, j])
-    # else
-    #     Jout = Jin
-    # end
+#     # if j in params.data_steps
+#     #     Jout = Jin  + (xout - data[:, j])' * (xout - data[:, j])
+#     # else
+#     #     Jout = Jin
+#     # end
 
-    return nothing
+#     return nothing
 
-end
+# end
