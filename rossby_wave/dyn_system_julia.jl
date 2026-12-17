@@ -36,7 +36,7 @@ end
 # creating a function that computes a specific sigma_nm value
 sigma_func(nn, mm) = -beta * L / (2 * pi * sqrt(nn^2 + mm^2))
 
-function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcondforcing=false, forcinginitcond=false, simultaneous=false)
+function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforcing=false, forcinginitcond=false, simultaneous=false, initcondsim=false)
 
     T = 2000
     Length = 1  # length of square basin, 1 b/c non-dimensionalized
@@ -191,10 +191,11 @@ function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcond
         error("something made the data incorrect")
     end
 
-    if initial_cond
+    if initcond
         params_adj.states[:, 1] = params_kf.x0
         params_adj.data = data
         param_guess = params_adj.x0
+        params_adj.q .= copy(params_true.q)
         nlpx0 = rossby_nlp(params_adj, param_guess)
         resultx0 = madnlp(
             nlpx0;
@@ -202,8 +203,6 @@ function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcond
             max_iter=20
         )
 
-        params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
-            A=params_true.A, q=params_kf.q, x0 = resultx0.solution, x0_fixed = 1.5 .* params_true.x0)
         params_adj.data = data
         params_adj.x0 .= resultx0.solution
 
@@ -215,21 +214,22 @@ function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcond
         result = resultx0
 
     elseif forcing
-        params_adj.data = data
+        params_adj.data .= data
+        params_adj.x0 .= copy(params_true.x0)
         param_guess = vec(params_adj.q[1:end-1, :])
         nlpq = rossby_nlp(params_adj, param_guess)
+        qn_options = MadNLP.QuasiNewtonOptions(;max_history=200)
         resultq = madnlp(
             nlpq;
             hessian_approximation=MadNLP.CompactLBFGS,
-            max_iter=50
+            quasi_newton_options=qn_options,
+            max_iter=30
         )
 
-        if params_adj.x0 != params_adj.x0_fixed
-            error("the initial condition changed after the optimization")
-        end
+        # if params_adj.x0 != params_adj.x0_fixed
+        #     error("the initial condition changed after the optimization")
+        # end
 
-        params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
-            A=params_true.A, q=params_kf.q, x0=1.5 .* params_true.x0, x0_fixed = 1.5 .* params_true.x0)
         params_adj.data = data
         params_adj.q[1:end-1, :] .= reshape(resultq.solution, length_n*length_m, T+1)
         params_adj.q[end, :] .= 0.0
@@ -266,9 +266,6 @@ function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcond
             hessian_approximation=MadNLP.CompactLBFGS,
             max_iter=50
         )
-
-        params_adj.states = zeros(ComplexF64, size(params_adj.states))
-        params_adj.energy = zeros(ComplexF64, size(params_adj.energy))
 
         params_adj.x0 .= resultx0.solution
         params_adj.q .= reshape(resultq.solution, NM+1, T+1)
@@ -316,13 +313,44 @@ function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcond
     elseif simultaneous
         # running the adjoint but minimizing with respect to initial condition and forcing
         # simultaneously
-        params_adj.states[:, 1] = params_kf.x0
+        params_adj.x0 = params_kf.states_RTS[:,1]
+        params_adj.q = params_kf.forcing_RTS
+        params_adj.states[:, 1] = params_adj.x0
         param_guess = vcat(params_adj.x0, vec(params_adj.q))
         nlpx0andq = rossby_nlp(params_adj, param_guess)
         resultx0andq = madnlp(
             nlpx0andq;
             hessian_approximation=MadNLP.CompactLBFGS,
-            max_iter=100
+            max_iter=30
+        )
+        params_adj.x0 .= resultx0andq.solution[1:NM+1]
+        params_adj.q .= reshape(resultx0andq.solution[NM+2:end], NM+1, T+1)
+
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
+        integrate_adj(params_adj)
+
+        result = resultx0andq
+
+    elseif initcondsim
+        params_adj.states[:, 1] = params_adj.x0
+        params_adj.data = data
+        param_guess = params_adj.x0
+        nlpx0 = rossby_nlp(params_adj, param_guess)
+        resultx0 = madnlp(
+            nlpx0;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=20
+        )
+
+        params_adj.states[:, 1] = resultx0.solution
+        params_adj.x0 = resultx0.solution
+        param_guess = vcat(params_adj.x0, vec(params_adj.q))
+        nlpx0andq = rossby_nlp(params_adj, param_guess)
+        resultx0andq = madnlp(
+            nlpx0andq;
+            hessian_approximation=MadNLP.CompactLBFGS,
+            max_iter=50
         )
         params_adj.x0 .= resultx0andq.solution[1:NM+1]
         params_adj.q .= reshape(resultx0andq.solution[NM+2:end], NM+1, T+1)
@@ -334,9 +362,7 @@ function run_rossby_wave_kf_rts_adj(;initial_cond=false, forcing=false, initcond
         result = resultx0andq
 
     else
-
         println("No adjoint run was done")
-
     end
 
     if params_adj.data != params_kf.data

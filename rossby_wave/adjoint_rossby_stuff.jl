@@ -196,7 +196,7 @@ function integrate_adj(params::rossby_params)
         params.J += real((q[:, j]' * Q_inv * q[:,j]))    # Forcing
 
         if j in data_steps
-            params.J += 1e5 * real((E * state - data[:, j])' * R_inv * (E * state - data[:, j]))  # Model-data misfit
+            params.J += real((E * state - data[:, j])' * R_inv * (E * state - data[:, j]))  # Model-data misfit
         end
 
         params.energy[j] = sum(abs.(params.states[1:end-1, j]).^2)
@@ -247,7 +247,6 @@ function NLPModels.obj(nlp::rossby_nlp, param_guess)
     if size(nlp.params.x0) === size(param_guess)
         nlp.params.x0 .= param_guess
     elseif size(vec(nlp.params.q[1:end-1, :])) === size(param_guess)
-        nlp.params.x0 .= nlp.params.x0_fixed
         nlp.params.q[1:end-1, :] .= reshape(param_guess, length_n*length_m, T+1)
         nlp.params.q[end, :] .= 0.0
     elseif (length(nlp.params.x0)+length(vec(nlp.params.q))) === length(param_guess)
@@ -270,9 +269,9 @@ function NLPModels.grad!(nlp::rossby_nlp, param_guess, G)
     length_n = nlp.params.length_n
     length_m = nlp.params.length_m
 
-    if norm(nlp.params.data) === 0.
-        error("the data is getting zeroed out")
-    end
+    # if norm(nlp.params.data) === 0.
+    #     error("the data is getting zeroed out")
+    # end
 
     # zeroing stuff out, I'm not entirely sure that this is necessary
     nlp.params.states .= zeros(ComplexF64, size(nlp.params.states))
@@ -289,9 +288,10 @@ function NLPModels.grad!(nlp::rossby_nlp, param_guess, G)
     elseif size(vec(nlp.params.q[1:end-1, :])) === size(param_guess)
         nlp.params.q[1:end-1, :] .= reshape(param_guess, length_n*length_m, T+1)
         nlp.params.q[end, :] .= 0.0
+        params = deepcopy(nlp.params)
         dparams = Enzyme.make_zero(nlp.params)
         dparams.J = 1.0
-        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams))
+        autodiff(Enzyme.Reverse, integrate_adj, Duplicated(params, dparams))
         G .= vec(dparams.q[1:end-1, :])
     elseif (length(nlp.params.x0)+length(vec(nlp.params.q))) === length(param_guess)
         nlp.params.x0 .= param_guess[1:length_n*length_m+1]
