@@ -1,47 +1,3 @@
-function NLPModels.obj(nlp::mso_nlp, x0_u_guess)
-
-    T = nlp.params.T
-
-    x0 = reshape(x0_u_guess[1:6], 6, 1)
-    u = reshape(x0_u_guess[7:end], 6, T+1)
-
-    nlp.params.x .= x0
-    nlp.params.states .= zeros(6, T+1)
-    nlp.params.J = 0.0
-    nlp.params.energy .= zeros(3, T+1)
-
-    nlp.params.u .= u
-
-    integrate(nlp.params)
-
-    return nlp.params.J
-
-end
-
-function NLPModels.grad!(nlp::mso_nlp, x0_u_guess, G)
-
-    T = nlp.params.T
-
-    x0 = reshape(x0_u_guess[1:6], 6, 1)
-    u = reshape(x0_u_guess[7:end], 6, T+1)
-
-    nlp.params.x .= x0
-    nlp.params.states .= zeros(6, T+1)
-    nlp.params.J = 0.0
-    nlp.params.energy .= zeros(3, T+1)
-
-    nlp.params.u .= u
-
-    dparams = Enzyme.make_zero(nlp.params)
-    dparams.J = 1.0
-    autodiff(Enzyme.Reverse, integrate, Duplicated(nlp.params, dparams))
-
-    G .= vec(cat(dparams.x, dparams.u, dims=2))
-
-    return nothing
-
-end
-
 function exp_1_fivedata()
 
     # Parameter choices 
@@ -138,24 +94,29 @@ function exp_1_fivedata()
         Kc = ops.Kc
     )
 
-    x0_u_guess = cat(params_adjoint.x, params_adjoint.u, dims=2)
-    nlp = mso_nlp(params_adjoint, vec(x0_u_guess))
+    nlp = mso_nlp(params_adjoint, vec(params_adjoint.u))
 
     result = madnlp(
         nlp;
         hessian_approximation=MadNLP.CompactLBFGS,
-        max_iter=15
+        max_iter=30
     )
 
     T = params_adjoint.T
 
+    params_adjoint.x = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     params_adjoint.states .= zeros(6, T+1)
     params_adjoint.J = 0.0
     params_adjoint.energy .= zeros(3, T+1)
 
-    params_adjoint.x .= vec(result.solution[1:6])
-    params_adjoint.u .= reshape(result.solution[7:end], 6, T+1)
+    params_adjoint.u .= reshape(result.solution, 6, T+1)
     integrate(params_adjoint)
+
+    return params_true, params_pred, params_kf, uncertainty, params_adjoint
+
+end
+
+function plots()
 
     ## plots for exp 1
 
@@ -168,7 +129,7 @@ function exp_1_fivedata()
     lines!(ax1, params_true.energy[3,:], label=L"\varepsilon(t)", color=colors[1]);
     lines!(ax1, params_pred.energy[3,:], label = L"\tilde{\varepsilon}(t, -)", linestyle=:dash, color=colors[2]);
     lines!(ax1, params_kf.energy[3,:], label = L"\tilde{\varepsilon}(t)",linestyle=:dashdot,color=colors[3]);
-    lines!(ax1, params_adjoint.energy[3,:], label = L"\tilde{\varepsilon}^{\text{adj}}(t, +)",linestyle=:dashdotdot, color=colors[4]);
+    lines!(ax1, params_adjoint.energy[3,:], label = L"\tilde{\varepsilon}_{\text{adj}}(t, +)",linestyle=:dashdotdot, color=colors[4]);
     axislegend(ax1)
 
     # plot of differences in estimates vs. truth
@@ -176,7 +137,7 @@ function exp_1_fivedata()
     vlines!(ax2, data_steps, color=:gray75, linestyle=:dot);
     lines!(ax2,abs.(params_true.energy[3,:] - params_pred.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}(t, -)|",color=colors[2]);
     lines!(ax2,abs.(params_true.energy[3,:] - params_kf.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}(t)|",linestyle=:dash,color=colors[3]);
-    lines!(ax2, abs.(params_true.energy[3,:] - params_adjoint.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}^{\text{adj}}(t, +)|",linestyle=:dashdot,color=colors[4]);
+    lines!(ax2, abs.(params_true.energy[3,:] - params_adjoint.energy[3,:]),label = L"|\varepsilon(t) - \tilde{\varepsilon}_{\text{adj}}(t, +)|",linestyle=:dashdot,color=colors[4]);
     axislegend(ax2)
 
     ax3 = Axis(fig[3,1], ylabel="Displacement")
@@ -184,10 +145,9 @@ function exp_1_fivedata()
     vlines!(ax3, data_steps, color=:gray75, linestyle=:dot);
     lines!(ax3, x, params_kf.states[4,:], label = L"\tilde{x}_4(t)", color=colors[3]);
     band!(ax3, x, params_kf.states[4,:] .- sqrt.(uncertainty[4,4,:]), params_kf.states[4,:] .+ sqrt.(uncertainty[4,4,:]); color=(:salmon,0.5))
-    lines!(ax3, x, params_adjoint.states[4,:], label = L"\tilde{x}^{\text{adj}}_4(t, +)", linestyle=:dash,color=colors[4]);
+    lines!(ax3, x, params_adjoint.states[4,:], label = L"\tilde{x}_{4, \text{adj}}(t, +)", linestyle=:dash,color=colors[4]);
     axislegend(ax3)
 
-    return params_true, params_pred, params_kf, params_adjoint, fig
 end
 
 #### checking the derivative returned by Enzyme 

@@ -60,17 +60,17 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
     # q = 0.007 .* forcing
     true_q[end, :] .= 0
 
-    params_true = rossby_params(T=T, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, q=true_q)
+    params_true = rossby_params(T=T, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, q=true_q, q_fixed=true_q)
     params_true.A[1:NM, 1:NM] .= exp(-params_true.b) .* 
         Diagonal(exp.(-1im .* params_true.vec_sigma_nm .* params_true.dt))
     params_true.A[end, end] = 1.0 + 0im
 
-    params_pred = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
-        A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
-    params_kf = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
-        A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
-    params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm, 
-        A=params_true.A, q=0.5 .* params_true.q, x0 = 1.5 .* params_true.x0, x0_fixed = 1.5 .* params_true.x0)
+    params_pred = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm,
+        A=params_true.A, q = 0.5 .* params_true.q, q_fixed = 0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
+    params_kf = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm,
+        A=params_true.A, q = 0.5 .* params_true.q, q_fixed = 0.5 .* params_true.q, x0 = 1.5 .* params_true.x0)
+    params_adj = rossby_params(T=T, data_steps=data_steps, X=X, Y=Y, n=n, m=m, Nn=Nn, Mm=Mm,
+        A=params_true.A, q = 0.5 .* params_true.q, q_fixed = 0.5 .* params_true.q, x0 = 1.5 .* params_true.x0, x0_fixed = 1.5 .* params_true.x0)
 
     # Running the true model
     params_true.states[:, 1] = params_true.x0
@@ -150,7 +150,7 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
     # the initial value for the smoother is just what was computed with the KF
     params_kf.P_RTS[:, :, end] = params_kf.P[:, :, end]
     params_kf.states_RTS[:, end] .= params_kf.states[:, end]
- 
+    params_kf.energy_RTS[end] = sum(abs.(params_kf.states_RTS[1:end-1, end]).^2)
     params_kf.forcing_RTS[:, end] .= params_kf.q[:, end]
 
     for j = T:-1:1
@@ -166,7 +166,6 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
  
         params_kf.forcing_RTS[:, j] .= params_kf.q[:, j] .+ M * (params_kf.states_RTS[:, j+1] .-
                                                 params_kf.states_before_data[:, j+1])
- 
         params_kf.Q_RTS[:, :, j] = params_kf.Q .+ M * (params_kf.P_RTS[:, :, j+1] .-
                     params_kf.P_before_data[:, :, j+1]) * M'
  
@@ -215,7 +214,6 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
 
     elseif forcing
         params_adj.data .= data
-        params_adj.x0 .= copy(params_true.x0)
         param_guess = vec(params_adj.q[1:end-1, :])
         nlpq = rossby_nlp(params_adj, param_guess)
         qn_options = MadNLP.QuasiNewtonOptions(;max_history=200)
@@ -231,7 +229,7 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
         # end
 
         params_adj.data = data
-        params_adj.q[1:end-1, :] .= reshape(resultq.solution, length_n*length_m, T+1)
+        params_adj.q[1:end-1, :] .= reshape(resultq.solution, NM, T+1)
         params_adj.q[end, :] .= 0.0
     
         params_adj.states[:, 1] = params_adj.x0
@@ -313,19 +311,20 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
     elseif simultaneous
         # running the adjoint but minimizing with respect to initial condition and forcing
         # simultaneously
-        params_adj.x0 = params_kf.states_RTS[:,1]
-        params_adj.q = params_kf.forcing_RTS
-        params_adj.states[:, 1] = params_adj.x0
-        param_guess = vcat(params_adj.x0, vec(params_adj.q))
+
+        param_guess = vcat(params_adj.x0, vec(params_adj.q[1:end-1, :]))
         nlpx0andq = rossby_nlp(params_adj, param_guess)
         resultx0andq = madnlp(
             nlpx0andq;
             hessian_approximation=MadNLP.CompactLBFGS,
-            max_iter=30
+            max_iter=50
         )
-        params_adj.x0 .= resultx0andq.solution[1:NM+1]
-        params_adj.q .= reshape(resultx0andq.solution[NM+2:end], NM+1, T+1)
 
+        params_adj.data = data
+        params_adj.x0 .= resultx0andq.solution[1:NM+1]
+        params_adj.q[1:end-1, :] .= reshape(resultx0andq.solution[NM+2:end], NM, T+1)
+        params_adj.q[end, :] .= 0.0
+    
         params_adj.states[:, 1] = params_adj.x0
         params_adj.energy[1] = sum(abs.(params_adj.states[1:end-1, 1]).^2)
         integrate_adj(params_adj)
@@ -369,42 +368,42 @@ function run_rossby_wave_kf_rts_adj(;initcond=false, forcing=false, initcondforc
         error("something made the data incorrect after the optimization")
     end
 
-    # # creating the psi values for all of the different tools (KF, pred, RTS).
-    # for k = 1:T+1
+    # creating the psi values for all of the different tools (KF, pred, RTS).
+    for k = 1:T+1
  
-    #     for j = 1:length(n)*length(m)
+        for j = 1:length(n)*length(m)
  
-    #         params_kf.psi[:,:,k] = params_kf.psi[:,:,k] .+ params_kf.states[j, k] .* 
-    #             exp.(-1im .* params_kf.beta .* X ./ params_kf.vec_sigma_nm[j]) .*
-    #             sin.(params_kf.vec_m[j] .* pi .* Y) .* sin.(params_kf.vec_n[j] .* pi .* X)
+            params_kf.psi[:,:,k] = params_kf.psi[:,:,k] .+ params_kf.states[j, k] .* 
+                exp.(-1im .* params_kf.beta .* X ./ params_kf.vec_sigma_nm[j]) .*
+                sin.(params_kf.vec_m[j] .* pi .* Y) .* sin.(params_kf.vec_n[j] .* pi .* X)
  
-    #         params_kf.psi_RTS[:,:,k] = params_kf.psi_RTS[:,:,k] .+ params_kf.states_RTS[j, k] .* 
-    #             exp.(-1im .* params_kf.beta .* X ./ params_kf.vec_sigma_nm[j]) .*
-    #             sin.(params_kf.vec_m[j] .* pi .* Y) .* sin.(params_kf.vec_n[j] .* pi .* X)
+            params_kf.psi_RTS[:,:,k] = params_kf.psi_RTS[:,:,k] .+ params_kf.states_RTS[j, k] .* 
+                exp.(-1im .* params_kf.beta .* X ./ params_kf.vec_sigma_nm[j]) .*
+                sin.(params_kf.vec_m[j] .* pi .* Y) .* sin.(params_kf.vec_n[j] .* pi .* X)
  
-    #         params_true.psi[:,:,k] = params_true.psi[:,:,k] .+ params_true.states[j, k] .* 
-    #             exp.(-1im .* params_true.beta .* X ./ params_true.vec_sigma_nm[j]) .*
-    #             sin.(params_true.vec_m[j] .* pi .* Y) .* sin.(params_true.vec_n[j] .* pi .* X)
+            params_true.psi[:,:,k] = params_true.psi[:,:,k] .+ params_true.states[j, k] .* 
+                exp.(-1im .* params_true.beta .* X ./ params_true.vec_sigma_nm[j]) .*
+                sin.(params_true.vec_m[j] .* pi .* Y) .* sin.(params_true.vec_n[j] .* pi .* X)
  
-    #         params_pred.psi[:,:,k] = params_pred.psi[:,:,k] .+ params_pred.states[j, k] .*
-    #             exp.(-1im .* params_pred.beta .* X ./ params_pred.vec_sigma_nm[j]) .*
-    #             sin.(params_pred.vec_m[j] .* pi .* Y) .* sin.(params_pred.vec_n[j] .* pi .* X)
+            params_pred.psi[:,:,k] = params_pred.psi[:,:,k] .+ params_pred.states[j, k] .*
+                exp.(-1im .* params_pred.beta .* X ./ params_pred.vec_sigma_nm[j]) .*
+                sin.(params_pred.vec_m[j] .* pi .* Y) .* sin.(params_pred.vec_n[j] .* pi .* X)
 
  
-    #         params_adj.psi[:,:,k] = params_adj.psi[:,:,k] .+ params_adj.states[j, k] .*
-    #             exp.(-1im .* params_adj.beta .* X ./ params_adj.vec_sigma_nm[j]) .*
-    #             sin.(params_adj.vec_m[j] .* pi .* Y) .* sin.(params_adj.vec_n[j] .* pi .* X)
+            params_adj.psi[:,:,k] = params_adj.psi[:,:,k] .+ params_adj.states[j, k] .*
+                exp.(-1im .* params_adj.beta .* X ./ params_adj.vec_sigma_nm[j]) .*
+                sin.(params_adj.vec_m[j] .* pi .* Y) .* sin.(params_adj.vec_n[j] .* pi .* X)
  
-    #     end
+        end
 
-    #     # adding stommel solution
-    #     params_kf.psi[:,:,k] = params_kf.psi[:,:,k] .+ params_kf.states[end, k] .* stommel_soln.(params_kf.C1, params_kf.C2, params_kf.Ra, params_kf.beta, X, Y)
-    #     params_true.psi[:,:,k] = params_true.psi[:,:,k] .+ params_true.states[end, k] .* stommel_soln.(params_true.C1, params_true.C2, params_true.Ra, params_true.beta, X, Y)
-    #     params_kf.psi_RTS[:,:,k] = params_kf.psi_RTS[:,:,k] .+ params_kf.states_RTS[end, k] .* stommel_soln.(params_kf.C1, params_kf.C2, params_kf.Ra, params_kf.beta, X, Y)
-    #     params_pred.psi[:,:,k] = params_pred.psi[:,:,k] .+ params_pred.states[end, k] .* stommel_soln.(params_pred.C1, params_pred.C2, params_pred.Ra, params_pred.beta, X, Y)
-    #     params_adj.psi[:,:,k] = params_adj.psi[:,:,k] .+ params_adj.states[end, k] .* stommel_soln.(params_adj.C1, params_adj.C2, params_adj.Ra, params_adj.beta, X, Y)
+        # adding stommel solution
+        params_kf.psi[:,:,k] = params_kf.psi[:,:,k] .+ params_kf.states[end, k] .* stommel_soln.(params_kf.C1, params_kf.C2, params_kf.Ra, params_kf.beta, X, Y)
+        params_true.psi[:,:,k] = params_true.psi[:,:,k] .+ params_true.states[end, k] .* stommel_soln.(params_true.C1, params_true.C2, params_true.Ra, params_true.beta, X, Y)
+        params_kf.psi_RTS[:,:,k] = params_kf.psi_RTS[:,:,k] .+ params_kf.states_RTS[end, k] .* stommel_soln.(params_kf.C1, params_kf.C2, params_kf.Ra, params_kf.beta, X, Y)
+        params_pred.psi[:,:,k] = params_pred.psi[:,:,k] .+ params_pred.states[end, k] .* stommel_soln.(params_pred.C1, params_pred.C2, params_pred.Ra, params_pred.beta, X, Y)
+        params_adj.psi[:,:,k] = params_adj.psi[:,:,k] .+ params_adj.states[end, k] .* stommel_soln.(params_adj.C1, params_adj.C2, params_adj.Ra, params_adj.beta, X, Y)
 
-    # end
+    end
 
     return params_true, params_pred, params_kf, params_adj, result
 
@@ -514,13 +513,13 @@ function plot_rossby_wave_results()
 
     ax2 = Axis(fig1[2,1])
     lines!(ax2, wbc_RTS, label="RTS")
-    lines!(ax2, wbc_true, linestyle=:dash, label="Steady solution")
+    lines!(ax2, wbc_stommel, linestyle=:dash, label="Steady solution")
     vlines!(ax2, data_steps, color=:gray75, linestyle=:dot)
     axislegend(ax2)
 
     ax3 = Axis(fig1[3,1], xlabel="Time step")
     lines!(ax3, wbc_adj, label="Adjoint")
-    lines!(ax3, wbc_true, linestyle=:dash, label="Steady solution")
+    lines!(ax3, wbc_stommel, linestyle=:dash, label="Steady solution")
     vlines!(ax3, data_steps, color=:gray75, linestyle=:dot)
     axislegend(ax3)
 
@@ -563,14 +562,15 @@ function plot_rossby_wave_results()
     Colorbar(fig4[1,6], hm9)
 
     # energy
-    fig5 = Figure(size=(1000, 900));
+    fig5 = Figure(size=(1200, 800));
+    colors = Makie.wong_colors()
 
     ax10 = Axis(fig5[1,1], ylabel="Energy")
-    lines!(ax10, params_true.energy, label="True")
-    lines!(ax10, params_pred.energy, linestyle=:dash, label="Pred")
-    lines!(ax10, params_kf.energy, label="KF")
-    lines!(ax10, params_kf.energy_RTS, linestyle=:dashdot, label="RTS")
-    lines!(ax10, params_adj.energy, linestyle=:dashdotdot, label="Adjoint")
+    lines!(ax10, params_true.energy, label="True", color=colors[1])
+    lines!(ax10, params_pred.energy, linestyle=:dash, label="Pred", color=colors[2])
+    lines!(ax10, params_kf.energy, label="KF", color=colors[3])
+    lines!(ax10, params_kf.energy_RTS, linestyle=:dashdot, label="RTS", color=colors[4])
+    lines!(ax10, params_adj.energy, linestyle=:dashdotdot, label="Adjoint", color=colors[5])
     vlines!(ax10, data_steps, color=:gray75, linestyle=:dot)
     axislegend(ax10)
 
@@ -584,17 +584,18 @@ function plot_rossby_wave_results()
     axislegend(ax11)
 
     ax12 = Axis(fig5[3,1], ylabel="Energy", xlabel="Time step")
-    lines!(ax12, t, energy .- energy_KF, label="True - KF")
-    lines!(ax12, t, energy .- energy_RTS, label="True - RTS")
+    lines!(ax12, params_true.energy .- params_kf.energy, label="True - KF", color=colors[3])
+    lines!(ax12, params_true.energy .- params_kf.energy_RTS, label="True - RTS", linestyle=:dash, color=colors[4])
+    lines!(ax12, params_true.energy .- params_adj.energy, label="True - Adjoint", linestyle=:dashdot, color=colors[5])
     vlines!(ax12, data_steps, color=:gray75, linestyle=:dot)
     hlines!(ax12, [0.0], color=:black)
     axislegend(ax12)
 
-    # ---- SVD of E ----
+    # SVD of E
     Fsvd = svd(E)
     U, S, V = Fsvd.U, Fsvd.S, Fsvd.V
 
-    fig6 = Figure(size=(800, 700))
+    fig6 = Figure(size=(800, 700));
 
     ax13 = Axis(fig6[1,1], xlabel="Singular value number")
     scatter!(ax13, S, marker=:star5, label=L"\lambda_j")
@@ -604,7 +605,7 @@ function plot_rossby_wave_results()
     scatter!(ax14, diag(V[:, 1:end-6] * V[:, 1:end-6]'), marker=:star5, label=L"\text{diag}(VV^T)_j")
     axislegend(ax14)
 
-    # ---- L norms ----
+    # L norms 
     fig7 = Figure(size=(800, 700));
 
     ax15 = Axis(fig7[1,1], xlabel="Time step")
@@ -626,14 +627,14 @@ function plot_rossby_wave_results()
     axislegend(ax17)
 
     # ---- Forcing RTS + uncertainty ----
-    fig9 = Figure(size=(800, 700))
+    fig9 = Figure(size=(800, 700));
 
     ax18 = Axis(fig9[1,1])
-    lines!(ax18, t, real(forcing_RTS[2, :]), label=L"u_2(t)")
+    lines!(ax18, real.(params_kf.forcing_RTS[2, :]), label=L"u_2(t)")
     axislegend(ax18)
 
     ax19 = Axis(fig9[2,1], xlabel="Timestep")
-    lines!(ax19, t, forcing_RTS_uncertainty, label=L"(\mathbf{Q}_{2,2}(t,+))^{1/2}")
+    lines!(ax19, real.(sqrt.(params_kf.Q_RTS[2,2, :])), label=L"(\mathbf{Q}_{2,2}(t,+))^{1/2}")
     vlines!(ax19, data_steps, color=:gray75, linestyle=:dot)
     axislegend(ax19)
 

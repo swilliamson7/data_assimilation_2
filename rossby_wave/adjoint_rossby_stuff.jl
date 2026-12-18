@@ -119,6 +119,7 @@ end
     # model operators
     A::Matrix{ComplexF64} = zeros(length_n*length_m + 1, length_n*length_m + 1)
     q::Matrix{Float64}
+    q_fixed::Matrix{Float64}
 
     # Observation matrix (maps mode coefficients to observed wave values)
     E::Matrix{ComplexF64} = build_E(x_vals, y_vals, vec_n, vec_m, vec_sigma_nm, beta, C1, C2, Ra)
@@ -183,6 +184,7 @@ function integrate_adj(params::rossby_params)
     Q_inv = params.Q_inv
     data_steps = params.data_steps
     q = params.q
+    q_fixed = params.q_fixed
     data = params.data
     params.J = 0
 
@@ -193,7 +195,7 @@ function integrate_adj(params::rossby_params)
         state = A * state + vcat(params.q[1:end-1, j], 0)
         params.states[:, j] .= copy(state)
 
-        params.J += real((q[:, j]' * Q_inv * q[:,j]))    # Forcing
+        params.J += real((q[:, j] - q_fixed[:, j])' * Q_inv * (q[:, j] - q_fixed[:, j]))    # Forcing
 
         if j in data_steps
             params.J += real((E * state - data[:, j])' * R_inv * (E * state - data[:, j]))  # Model-data misfit
@@ -249,9 +251,10 @@ function NLPModels.obj(nlp::rossby_nlp, param_guess)
     elseif size(vec(nlp.params.q[1:end-1, :])) === size(param_guess)
         nlp.params.q[1:end-1, :] .= reshape(param_guess, length_n*length_m, T+1)
         nlp.params.q[end, :] .= 0.0
-    elseif (length(nlp.params.x0)+length(vec(nlp.params.q))) === length(param_guess)
+    elseif (length(nlp.params.x0)+length(vec(nlp.params.q[1:end-1, :]))) === length(param_guess)
         nlp.params.x0 .= param_guess[1:length_n*length_m+1]
-        nlp.params.q .= reshape(param_guess[(length_n*length_m+2):end], length_n*length_m+1, T+1)
+        nlp.params.q[1:end-1, :] .= reshape(param_guess[length_n*length_m+2:end], length_n*length_m, T+1)
+        nlp.params.q[end, :] .= 0.0
     else
         error("Something is wrong with how you're checking the parameter size")
     end
@@ -293,13 +296,14 @@ function NLPModels.grad!(nlp::rossby_nlp, param_guess, G)
         dparams.J = 1.0
         autodiff(Enzyme.Reverse, integrate_adj, Duplicated(params, dparams))
         G .= vec(dparams.q[1:end-1, :])
-    elseif (length(nlp.params.x0)+length(vec(nlp.params.q))) === length(param_guess)
+    elseif (length(nlp.params.x0)+length(vec(nlp.params.q[1:end-1, :]))) === length(param_guess)
         nlp.params.x0 .= param_guess[1:length_n*length_m+1]
-        nlp.params.q .= reshape(param_guess[(length_n*length_m+2):end], length_n*length_m+1, T+1)
+        nlp.params.q[1:end-1, :] .= reshape(param_guess[length_n*length_m+2:end], length_n*length_m, T+1)
+        nlp.params.q[end, :] .= 0.0
         dparams = Enzyme.make_zero(nlp.params)
         dparams.J = 1.0
         autodiff(Enzyme.Reverse, integrate_adj, Duplicated(nlp.params, dparams))
-        G .= vcat(dparams.x0, vec(dparams.q))
+        G .= vcat(dparams.x0, vec(dparams.q[1:end-1, :]))
     else
         error("Something went wrong in how you're computing the derivative")
     end
